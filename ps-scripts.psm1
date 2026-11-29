@@ -1,7 +1,7 @@
 # ============================================================================
 # GENERATED FILE - DO NOT EDIT
 # Run .\build.ps1 to regenerate this file from .\src
-# This file was built on 23-Nov-2026 14:49:24
+# This file was built on 30-Nov-2026 08:46:32
 # ============================================================================
 
 #region Add-CompToADGroup.ps1
@@ -335,6 +335,60 @@ function Get-DefenderAsrBlocks {
     }
 
     (Invoke-MgGraphRequest @requestArgs).results
+}
+
+#endregion
+
+#region Get-DefenderDevicesByCVE.ps1
+function Get-DefenderDevicesByCVE {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^CVE-\d{4}-\d{4,}$')]
+        [string]$CveId
+    )
+
+    $uri = "https://graph.microsoft.com/beta/security/runHuntingQuery"
+
+    $query = @(
+        "DeviceTvmSoftwareVulnerabilities"
+        "| where CveId =~ '$CveId'"
+        "| join kind=leftouter ("
+        "    DeviceInfo"
+        "    | summarize arg_max(Timestamp, *) by DeviceId"
+        "    | project DeviceId, LastSeen = Timestamp, OSBuild, OSVersionInfo"
+        ") on DeviceId"
+        "| project DeviceName, DeviceId, OSPlatform, OSVersionInfo, OSBuild, SoftwareVendor, SoftwareName, SoftwareVersion, CveId, VulnerabilitySeverityLevel, RecommendedSecurityUpdate, LastSeen"
+        "| order by DeviceName asc"
+    ) -join "`n"
+
+    $body = @{
+        Query = $query
+    } | ConvertTo-Json
+
+    $reqArgs = @{
+        Method      = "POST"
+        Uri         = $uri
+        Body        = $body
+        ContentType = "application/json"
+    }
+    $response = Invoke-MgGraphRequest @reqArgs
+
+    foreach ($row in $response.results) {
+        $obj = [ordered]@{ PSTypeName = 'Defender.DeviceByCve' }
+
+        foreach ($column in $response.schema) {
+            $value = $row[$column.Name]
+
+            if ($column.Type -eq 'DateTime' -and $value) {
+                $value = [datetime]$value
+            }
+
+            $obj[$column.Name] = $value
+        }
+
+        [PSCustomObject]$obj
+    }
 }
 
 #endregion
@@ -5286,6 +5340,41 @@ function Get-IntunePrimaryUser {
 
 #endregion
 
+#region Get-IntuneStoreApp.ps1
+function Get-IntuneStoreApp {
+    [CmdletBinding()]
+    param(
+        # ApplicationName - supports wildcards, e.g. 'VL*'. Without wildcards an exact name match is required.
+        [Parameter(Mandatory=$false)]
+        [string]$ApplicationName
+    )
+
+    # Microsoft Store app (new) apps are winGetApp objects
+    $uri = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps" +
+        "?`$filter=isof('microsoft.graph.winGetApp')" +
+        "&`$select=id,displayName,publisher"
+
+    while ($uri) {
+        $response = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
+
+        foreach ($app in $response.value) {
+            if ($ApplicationName -and $app.displayName -notlike $ApplicationName) {
+                continue
+            }
+
+            [PSCustomObject]@{
+                ID                = $app.id
+                DisplayName       = $app.displayName
+                Publisher         = $app.publisher
+            }
+        }
+
+        $uri = $response.'@odata.nextLink'
+    }
+}
+
+#endregion
+
 #region Get-IntuneUser.ps1
 function Get-IntuneUser {
     param(
@@ -9334,6 +9423,76 @@ function Set-GitHubRepoBaseline {
 
 #endregion
 
+#region Split-UnrealEngine.ps1
+function Split-UnrealEngine {
+    <#
+    .SYNOPSIS
+        Extracts an Unreal Engine installer ZIP and creates a two-part 7-Zip archive.
+    .DESCRIPTION
+        Extracts the ZIP beside the original file, then archives the
+        UnrealEngineInstaller.Components folder without compression. The archive is
+        split into two parts with maximum size of 17GB each.
+    .EXAMPLE
+        Split-UnrealEngine -Path 'C:\sources\staging\UnrealEngineInstaller584.zip'
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param (
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path
+    )
+
+    $zip = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($zip.PSIsContainer -or $zip.Name -notlike 'UnrealEngineInstaller*.zip') {
+        throw "Expected a ZIP file named UnrealEngineInstaller*.zip: '$Path'."
+    }
+
+    $zipPath = $zip.FullName
+    $archiveName = "UnrealEngineComponents.7z"
+    $outputDir = $zip.DirectoryName
+    $componentsFolderName = 'UnrealEngineInstaller.Components'
+    $componentsPath = Join-Path $outputDir $componentsFolderName
+    $archivePath = Join-Path $outputDir $archiveName
+
+    $sevenZip = Get-Command '7z.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if (-not $sevenZip) {
+        $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+        if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
+            throw '7z.exe was not found on PATH or in the standard 7-Zip installation outputDir.'
+        }
+    }
+
+    if (Test-Path -LiteralPath $componentsPath) {
+        throw "Extraction target already exists: '$componentsPath'."
+    }
+
+    if ((Test-Path -LiteralPath $archivePath) -or
+        (Get-ChildItem -LiteralPath $outputDir -Filter "$archiveName.*" -Force)) {
+        throw "Archive or archive parts already exist for '$archivePath'."
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($zip.FullName, "Extract installer and create two parts of $archiveName")) {
+        return
+    }
+
+    # extract to folder
+    try {
+        # extract files using 7z
+        & $sevenZip x "$zipPath" -o"$outputDir" -y
+    } catch {
+        throw "Failed to extract zip '$zipPath' to '$outputDir': $_"
+    }
+
+    # add extracted UnrealEngineInstaller.Components folder to multi-volume archive
+    try {
+        & $sevenZip a -t7z -mx=0 -v17g "$archivePath" "$componentsPath" -y
+    } catch {
+        throw "Failed to add '$componentsPath' to multi-volume archive '$archivePath': $_"
+    }
+}
+
+#endregion
+
 #region Start-MSEdge.ps1
 function Start-MSEdge {
     [CmdletBinding()]
@@ -11732,6 +11891,50 @@ function Reset-CCMSQLCELog {
 
 #endregion
 
+#region Start-AppEval.ps1
+function Start-AppEval {
+    <#
+    .SYNOPSIS
+        Starts the SCCM application deployment evaluation cycle on a remote computer.
+    .DESCRIPTION
+        Triggers the SMS_Client application evaluation schedule using CIM over DCOM.
+        Requires an installed SCCM client, remote DCOM/WMI access and permission to
+        invoke client methods. A return value of zero means the request was accepted,
+        not that evaluation or application installation has completed. A missing
+        return value is reported as a warning because the result is unknown.
+    .EXAMPLE
+        Start-AppEval -ComputerName 'PC01'
+    .EXAMPLE
+        Start-AppEval -ComputerName 'PC01' -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ComputerName
+    )
+
+    if ($PSCmdlet.ShouldProcess($ComputerName, 'Start SCCM application deployment evaluation cycle')) {
+        $sessionOption = New-CimSessionOption -Protocol Dcom
+        $session = New-CimSession -ComputerName $ComputerName -SessionOption $sessionOption -ErrorAction Stop
+        try {
+            $requestArgs = @{
+                CimSession  = $session
+                Namespace   = 'root\ccm'
+                ClassName   = 'SMS_Client'
+                MethodName  = 'TriggerSchedule'
+                Arguments   = @{ sScheduleID = '{00000000-0000-0000-0000-000000000121}' }
+                ErrorAction = 'Stop'
+            }
+            Invoke-CimMethod @requestArgs
+        } finally {
+            Remove-CimSession -CimSession $session
+        }
+    }
+}
+
+#endregion
+
 #region Unpublish-SCCMApp.ps1
 function Unpublish-SCCMApp {
     param (
@@ -11938,6 +12141,7 @@ Export-ModuleMember -Function @(
     'Get-ADGroupMemberInfo'
     'Get-ADUserMembership'
     'Get-DefenderAsrBlocks'
+    'Get-DefenderDevicesByCVE'
     'Get-DefenderDeviceVulns'
     'Get-DefenderQueryResults'
     'Get-DefenderSoftwareEvidence'
@@ -12019,6 +12223,7 @@ Export-ModuleMember -Function @(
     'Get-IntuneGroupMembers'
     'Get-IntuneGroupMembership'
     'Get-IntunePrimaryUser'
+    'Get-IntuneStoreApp'
     'Get-IntuneUser'
     'Get-IntuneUsersDevices'
     'Get-PmpInventory'
@@ -12068,6 +12273,7 @@ Export-ModuleMember -Function @(
     'New-Day'
     'New-ScriptFiles'
     'Set-GitHubRepoBaseline'
+    'Split-UnrealEngine'
     'Start-MSEdge'
     'Test-FolderWriteSpeed'
     'Test-UdpConnection'
@@ -12099,6 +12305,7 @@ Export-ModuleMember -Function @(
     'Remove-SCCMDeployments'
     'Remove-SCCMSupersedence'
     'Reset-CCMSQLCELog'
+    'Start-AppEval'
     'Unpublish-SCCMApp'
     'Convert-WDACXML'
     'Get-ActiveCIPolicies'
