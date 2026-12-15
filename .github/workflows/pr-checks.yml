@@ -1,0 +1,40 @@
+name: PR checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  psscriptanalyzer:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $results = 'src', 'tests' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse }
+          foreach ($r in $results) {
+            $level = if ($r.Severity -eq 'Error') { 'error' } else { 'warning' }
+            $file = Resolve-Path -Relative $r.ScriptPath
+            Write-Output "::$level file=$file,line=$($r.Line),col=$($r.Column),title=$($r.RuleName)::$($r.Message)"
+          }
+          $results | Format-Table -AutoSize | Out-String -Width 300
+          if ($results | Where-Object Severity -eq 'Error') {
+            exit 1
+          }
+
+  pester:
+    name: Pester
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Pester tests
+        shell: pwsh
+        run: |
+          Import-Module Pester -MinimumVersion 5.0
+          Invoke-Pester -Path tests -CI
