@@ -13,7 +13,7 @@
 
     # only get the basic fields
     if (-not $AllProperties) {
-        $query += '$select=id,deviceName,model,userPrincipalName,userDisplayName,osVersion'
+        $query += '$select=id,azureADDeviceId,deviceName,model,userPrincipalName,userDisplayName,osVersion'
     }
 
     $needsClientFilter = $false
@@ -45,6 +45,7 @@
             } else {
                 [PSCustomObject]@{
                     ID                  = $device.id
+                    EntraDeviceID       = $device.azureADDeviceId
                     DeviceName          = $device.deviceName
                     Model               = $device.model
                     UserPrincipalName   = $device.userPrincipalName

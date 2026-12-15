@@ -13,7 +13,7 @@
 
     # only get the basic fields
     if (-not $AllProperties) {
-        $uri += '?$select=id,displayName'
+        $uri += '?$select=deviceId,displayName'
     }
 
     $results = [System.Collections.Generic.List[PSCustomObject]]::new()
@@ -23,12 +23,12 @@
 
         foreach ($member in $response.value) {
             if ($AllProperties) {
-                $results.Add([PSCustomObject]$member)
+                [PSCustomObject]$member
             } else {
-                $results.Add([PSCustomObject]@{
-                    ID              = $member.id
+                [PSCustomObject]@{
+                    EntraDeviceID   = $member.deviceId
                     DisplayName     = $member.displayName
-                })
+                }
             }
         }
 
